@@ -28,11 +28,23 @@ import { readDevice } from './device.js';
 /** @typedef {import('./tiers.js').Tier} Tier */
 
 /**
+ * The slowest interval a display plausibly holds on purpose: 24 Hz. Anything
+ * slower is a page in trouble, never a refresh rate, and is not tested as one.
+ */
+const MAX_CADENCE_MS = 1000 / 24;
+
+/** How close two intervals must be to count as the same cadence. */
+const SAME_CADENCE = 0.1;
+
+/**
  * @typedef {object} Report
  * @property {number} fps        Derived from the median.
  * @property {number} medianMs   The typical frame.
  * @property {number} p95Ms      The bad frame. This is the one people feel.
  * @property {number} missRate   Fraction of dropped frames, 0–1.
+ * @property {number} cadenceMs  The frame interval the display is taken to
+ *   deliver. `1000 / target` until the frames show otherwise; 33.3 on an
+ *   iPhone in Low Power Mode, once that has been established.
  * @property {number} samples    Frames in the window.
  * @property {number} discarded  Intervals discarded as pauses.
  * @property {Tier}   tier       Current quality tier.
@@ -63,6 +75,10 @@ export class FrameBudget {
    * @param {boolean} [opts.adaptToDevice] Start in the tier the device's own
    *   signals suggest instead of always starting at `full`. Defaults to true.
    *   See `device.js` for why those signals are only trusted this far.
+   * @param {boolean} [opts.followCadence] Work out when the display, not the
+   *   page, is what holds the frame rate down (a 30 Hz cap, a battery saver)
+   *   and measure against that rate instead. Defaults to true. See
+   *   `_watchCadence` for how it tells the two apart.
    * @param {any} [opts.navigator] Injectable, for tests.
    * @param {number} [opts.window] Frames in the sliding window.
    */
@@ -88,6 +104,18 @@ export class FrameBudget {
      * leaves normal jitter alone.
      */
     this.dropMs = this.budgetMs * 1.5;
+
+    /** The interval the display delivers frames at. See `_watchCadence`. */
+    this.cadenceMs = this.budgetMs;
+    this._followCadence = opts.followCadence ?? true;
+    /**
+     * An experiment in progress: frames were uniformly slow, so tiers are
+     * being dropped to see whether that moves them.
+     * @type {{ from: Tier, p10: number, looked: boolean } | null}
+     */
+    this._probe = null;
+    /** @type {number|null} */
+    this._cadenceCheckedAt = null;
 
     this.clock = new Clock();
     this.sampler = new Sampler(opts.window ?? 120);
@@ -173,6 +201,7 @@ export class FrameBudget {
       medianMs: this.sampler.median,
       p95Ms: this.sampler.p95,
       missRate: this.sampler.missRate(this.dropMs),
+      cadenceMs: this.cadenceMs,
       samples: this.sampler.count,
       discarded: this.clock.discarded,
       tier: this.controller.tier,
@@ -201,11 +230,14 @@ export class FrameBudget {
 
     const agora = t ?? (/** @type {any} */ (globalThis).performance?.now?.() ?? Date.now());
 
+    if (this.sampler.ready && this._followCadence) this._watchCadence(agora);
+
     // While the user asks for less motion the tier stays where it is; frames
     // are still measured, so the report keeps telling the truth.
     if (this.sampler.ready && !this._holdingForMotion) {
+      const antes = this.controller.tier;
       const novo = this.controller.update(this.sampler.missRate(this.dropMs), agora);
-      if (novo && this._onTierChange) this._onTierChange(novo, this.report());
+      if (novo) this._tierChanged(antes, novo);
     }
     if (this._onReport && agora - this._ultimoReport >= this._reportEvery) {
       this._ultimoReport = agora;
@@ -254,6 +286,109 @@ export class FrameBudget {
   }
 
   /**
+   * After a tier change, judge the new tier on its own frames.
+   *
+   * Without the clear, the window still held the frames that caused the drop,
+   * and the controller dropped a second tier on evidence from the first: full
+   * straight to minimal, when one step was enough. The portfolio site found
+   * this first and patched it from outside; it belongs here.
+   *
+   * @param {Tier} antes
+   * @param {Tier} novo
+   */
+  _tierChanged(antes, novo) {
+    const desceu = TIERS.indexOf(novo) > TIERS.indexOf(antes);
+    if (!desceu) {
+      // Climbing means a drop helped, so whatever was being tested is settled.
+      this._probe = null;
+    } else if (this._followCadence && !this._probe) {
+      const p10 = this.sampler.percentile(0.1);
+      if (p10 > this.dropMs && p10 <= MAX_CADENCE_MS) {
+        this._probe = { from: antes, p10, looked: false };
+      }
+    }
+    if (this._probe) this._probe.looked = false;
+    this.sampler.clear();
+    this.controller.forget();
+    if (this._onTierChange) this._onTierChange(novo, this.report());
+  }
+
+  /**
+   * Tell a capped display apart from a page that cannot keep up.
+   *
+   * An iPhone in Low Power Mode delivers every frame at 33 ms. So does a 60 Hz
+   * phone whose frames take 20 ms to draw: each one misses a vsync and lands
+   * on the next. From timing alone the two are the same stream of numbers, and
+   * they need opposite answers. The first should be measured against 30 Hz
+   * and left alone; turning it down buys nothing. The second should be turned
+   * down, because that is what brings it back to 60.
+   *
+   * So the library does not guess. When even the fastest frames are slow, it
+   * drops tiers as it would anyway and watches what the frames do. If they
+   * speed up, it was the page, and the lower tier stays. If everything is
+   * turned down and the frames have not moved, it was never the animation:
+   * the interval becomes the cadence, a frame only counts as dropped when it
+   * misses that, and the tier the experiment started from comes back at once.
+   *
+   * The cost is a few seconds at a lower tier on a capped display, once. The
+   * earlier fix, in the portfolio, read any steady slow rate as a cap, which
+   * left the second phone at 30 fps when one step down would have given it 60.
+   *
+   * @param {number} agora
+   */
+  _watchCadence(agora) {
+    const probe = this._probe;
+    if (probe && !probe.looked) {
+      // First full window on a tier the experiment dropped into.
+      probe.looked = true;
+      const p10 = this.sampler.percentile(0.1);
+      // Both halves matter. A small speed-up that still misses everything is
+      // the same cadence; a small one that clears the threshold is the drop
+      // working, and waiting on it would hold the experiment open forever.
+      const unmoved = p10 > this.dropMs && Math.abs(p10 - probe.p10) <= probe.p10 * SAME_CADENCE;
+      if (!unmoved) {
+        this._probe = null;
+        return;
+      }
+      if (this.controller.index < TIERS.length - 1) return;
+      this._probe = null;
+      this._setCadence(p10);
+      if (!this._holdingForMotion && this.controller.tier !== probe.from) {
+        this.controller.restore(probe.from);
+        this.sampler.clear();
+        if (this._onTierChange) this._onTierChange(probe.from, this.report());
+      }
+      return;
+    }
+    if (probe) return;
+
+    if (this._cadenceCheckedAt !== null && agora - this._cadenceCheckedAt < 1000) return;
+    this._cadenceCheckedAt = agora;
+    const p10 = this.sampler.percentile(0.1);
+    if (this.cadenceMs > this.budgetMs && p10 < this.cadenceMs * 0.75) {
+      // Low Power Mode switched off: the display is fast again, and a frame at
+      // 30 ms is a missed frame again.
+      this._setCadence(this.budgetMs);
+    } else if (
+      this.controller.index === TIERS.length - 1 && p10 > this.dropMs && p10 <= MAX_CADENCE_MS
+    ) {
+      // Already at the bottom, by a device hint or by the user asking for less
+      // motion, so there is nothing left to turn down and nothing to test. This
+      // interval is the floor; measured against it, the controller can try the
+      // tier above, and finds out quickly if that one is too much.
+      this._setCadence(p10);
+    }
+  }
+
+  /** @param {number} ms */
+  _setCadence(ms) {
+    if (Math.abs(ms - this.cadenceMs) < 1) return;
+    this.cadenceMs = ms;
+    this.dropMs = ms * 1.5;
+    this.controller.budgetMs = this.dropMs;
+  }
+
+  /**
    * Follow prefers-reduced-motion if it changes while the page is open: turned
    * on, the tier drops to minimal at once; turned off, measurement takes over
    * again from where it is.
@@ -277,6 +412,8 @@ export class FrameBudget {
     if (on === this.reducedMotion) return;
     this.reducedMotion = on;
     if (!this._respectReducedMotion) return;
+    // An experiment that ends by restoring a tier must not outrank the user.
+    this._probe = null;
     this.controller.forget();
     if (on && this.controller.tier !== 'minimal') {
       this.controller.tier = 'minimal';

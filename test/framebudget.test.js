@@ -18,14 +18,27 @@ test('healthy 60 fps is not degraded', () => {
   assert.ok(r.fps > 59 && r.fps < 61);
 });
 
+/**
+ * Feeds n frames whose duration depends on the tier, the way real load does:
+ * the tiers exist because the lower ones cost less to draw.
+ * @param {Record<string, number>} cost ms per frame, by tier
+ */
+function runLoaded(fb, cost, n, t0 = 0) {
+  let t = t0;
+  for (let i = 0; i < n; i++) { t += cost[fb.tier]; fb.frame(t); }
+  return t;
+}
+
 test('the threshold tolerates vsync jitter', () => {
   // This test exists because of a real bug: comparing 16.7 against 16.667
   // gave a 100% miss rate and degraded a site that was perfect.
   const fb = new FrameBudget({ target: 60 });
   run(fb, 20, 300);
   assert.equal(fb.report().missRate, 0, '20 ms has not yet missed the next vsync');
+  // Read before the controller has had time to act on it: what happens next
+  // depends on whether turning the tier down moves the frames (see below).
   const fb2 = new FrameBudget({ target: 60 });
-  run(fb2, 30, 300);
+  run(fb2, 30, 40);
   assert.ok(fb2.report().missRate > 0.9, '30 ms has');
 });
 
@@ -35,12 +48,79 @@ test('it degrades under load and recovers slowly', () => {
   let t = run(fb, 16.7, 200);
   assert.equal(fb.tier, 'full');
 
-  t = run(fb, 40, 800, t);
+  t = runLoaded(fb, { full: 50, reduced: 40, minimal: 16.7 }, 800, t);
   assert.equal(fb.tier, 'minimal', 'sustained load reaches minimal');
+  assert.equal(fb.report().cadenceMs, 1000 / 60, 'the frames moved, so it was the page');
 
   t = run(fb, 16.7, 2000, t);
   assert.ok(fb.tier !== 'minimal', 'it recovers');
   assert.deepEqual(changes.slice(0, 2), ['reduced', 'minimal']);
+});
+
+test('each tier is judged on its own frames', () => {
+  // The window used to keep the frames that caused a drop, so the next tier
+  // was judged on them and fell too: full went straight to minimal on a page
+  // that one step had already fixed.
+  const changes = [];
+  const fb = new FrameBudget({ target: 60, onTierChange: (t) => changes.push(t) });
+  runLoaded(fb, { full: 45, reduced: 16.7, minimal: 16.7 }, 400);
+  assert.equal(fb.tier, 'reduced');
+  assert.deepEqual(changes, ['reduced']);
+});
+
+test('a display capped at 30 Hz is recognised, and the tier comes back', () => {
+  // Low Power Mode on an iPhone: every frame at 33 ms, whatever is drawn.
+  const changes = [];
+  const fb = new FrameBudget({ target: 60, onTierChange: (t) => changes.push(t) });
+  run(fb, 1000 / 30, 600);
+  const r = fb.report();
+  assert.equal(fb.tier, 'full', 'turning it down changed nothing, so it came back');
+  assert.ok(Math.abs(r.cadenceMs - 1000 / 30) < 1);
+  assert.equal(r.missRate, 0, 'at its own cadence, every frame is on time');
+  assert.deepEqual(changes, ['reduced', 'minimal', 'full']);
+});
+
+test('a page slow enough to miss every vsync is not mistaken for a capped display', () => {
+  // Same 33 ms frames on a 60 Hz phone, but these come from 20 ms of work per
+  // frame, so the lower tiers draw in time. From timing alone it looks exactly
+  // like the test above; only turning the tier down tells them apart.
+  const fb = new FrameBudget({ target: 60 });
+  runLoaded(fb, { full: 1000 / 30, reduced: 1000 / 30, minimal: 16.7 }, 600);
+  assert.equal(fb.tier, 'minimal');
+  assert.equal(fb.report().cadenceMs, 1000 / 60);
+});
+
+test('when the display speeds up again, a slow frame counts as a miss again', () => {
+  const fb = new FrameBudget({ target: 60 });
+  let t = run(fb, 1000 / 30, 600);
+  assert.ok(fb.report().cadenceMs > 30);
+  t = run(fb, 16.7, 200, t);
+  assert.equal(fb.report().cadenceMs, 1000 / 60, 'Low Power Mode switched off');
+  assert.equal(fb.dropMs, 25);
+});
+
+test('already at the bottom, a steady slow interval is taken as the floor', () => {
+  const changes = [];
+  const fb = new FrameBudget({ target: 60, onTierChange: (t) => changes.push(t) });
+  fb.controller.tier = 'minimal'; // as a device hint would leave it
+  run(fb, 1000 / 30, 600);
+  assert.ok(Math.abs(fb.report().cadenceMs - 1000 / 30) < 1);
+  assert.equal(fb.tier, 'full', 'measured against 30 Hz, the tiers above are fine');
+  assert.deepEqual(changes, ['reduced', 'full']);
+});
+
+test('followCadence: false measures everything against the target', () => {
+  const fb = new FrameBudget({ target: 60, followCadence: false });
+  run(fb, 1000 / 30, 600);
+  assert.equal(fb.tier, 'minimal');
+  assert.equal(fb.report().cadenceMs, 1000 / 60);
+});
+
+test('a rate far below any display is never taken for a cadence', () => {
+  const fb = new FrameBudget({ target: 60 });
+  run(fb, 80, 600);
+  assert.equal(fb.tier, 'minimal');
+  assert.equal(fb.report().cadenceMs, 1000 / 60, '12 fps is a page in trouble');
 });
 
 test('it decides nothing without enough samples', () => {
@@ -202,6 +282,23 @@ test('turning reduced motion on mid-session drops to minimal at once, and off le
 
     fb.stop();
     assert.equal(setting.listening(), 0, 'stop() lets go of the listener');
+  } finally {
+    setting.restore();
+  }
+});
+
+test('a cadence experiment in progress never overrules reduced motion', () => {
+  const setting = motionSetting(false);
+  try {
+    const fb = new FrameBudget({ target: 60 });
+    let t = run(fb, 1000 / 30, 60);
+    assert.equal(fb.tier, 'reduced', 'the experiment has started');
+
+    setting.set(true);
+    t = run(fb, 1000 / 30, 600, t);
+    assert.equal(fb.tier, 'minimal', 'it would have restored full');
+    assert.ok(Math.abs(fb.report().cadenceMs - 1000 / 30) < 1, 'and still learns the cadence');
+    assert.equal(fb.report().missRate, 0);
   } finally {
     setting.restore();
   }

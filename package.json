@@ -1,6 +1,6 @@
 {
   "name": "framebudget",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A runtime frame budget for animated websites. Measures what the user actually feels, and turns the animation down before they feel it.",
   "type": "module",
   "main": "./src/index.js",

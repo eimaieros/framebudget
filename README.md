@@ -6,9 +6,9 @@ actually feels, and turns the animation down before they feel it.
 [![CI](https://github.com/eimaieros/framebudget/actions/workflows/ci.yml/badge.svg)](https://github.com/eimaieros/framebudget/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![No dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
-![12.6 KB minified](https://img.shields.io/badge/minified-12.6%20KB-informational)
+![14.2 KB minified](https://img.shields.io/badge/minified-14.2%20KB-informational)
 
-No dependencies. 12.6 KB minified, 4.1 KB gzipped. Ships TypeScript types.
+No dependencies. 14.2 KB minified, 4.5 KB gzipped. Ships TypeScript types.
 
 [![framebudget: frame times per frame, with the quality tier dropping from full to reduced and back](.github/preview.webp)](https://rodrigofigueiredo.dev/framebudget/)
 
@@ -37,7 +37,7 @@ Straight from the repository — no npm release yet:
 ```bash
 # Pinned to a release. Without the tag npm gives you whatever `main`
 # is right now, which is not a dependency, it is a subscription.
-npm install github:eimaieros/framebudget#v0.1.0
+npm install github:eimaieros/framebudget#v0.2.0
 ```
 
 Or copy `src/` into your project. It's ES modules with no dependencies, so
@@ -72,7 +72,7 @@ Read the numbers whenever you want:
 ```js
 fb.report();
 // { fps: 58.9, medianMs: 17.0, p95Ms: 41.2, missRate: 0.08,
-//   samples: 120, discarded: 2, tier: 'reduced',
+//   cadenceMs: 16.7, samples: 120, discarded: 2, tier: 'reduced',
 //   longTasks: 3, longestTaskMs: 214, longFrames: 2,
 //   longestFrameMs: 96, blockingDurationMs: 44,
 //   longestBlockingDurationMs: 31,
@@ -88,7 +88,7 @@ if (import.meta.env.DEV) new Hud(fb).mount();
 
 ---
 
-## The four decisions worth explaining
+## The five decisions worth explaining
 
 Everything here came out of a bug I actually shipped.
 
@@ -124,7 +124,34 @@ A frame is only genuinely lost when it takes long enough to miss the **next**
 vsync. Hence a 1.5× threshold — 25 ms at 60 fps, which is unambiguous, and
 leaves normal jitter alone.
 
-### 4. Adaptive quality oscillates unless you fight it
+### 4. A slow display is not a slow page
+
+An iPhone in Low Power Mode hands the page a frame every 33 ms. Against a
+25 ms threshold that is a 100% miss rate, and the first version turned the
+animation down on a phone that was running exactly as fast as it was allowed
+to.
+
+The obvious fix is to treat any steady slow rate as the display's rate. I
+shipped that in the portfolio first, and it is wrong for a different phone: a
+60 Hz screen whose frames take 20 ms to draw also delivers one every 33 ms,
+because each frame misses a vsync and waits for the next. Same numbers,
+opposite answer. That one should be turned down, because that is what gets it
+back to 60.
+
+Timing alone cannot separate the two, so the library tests it. When even the
+fastest tenth of frames is slow, it drops tiers as it normally would and
+watches. If the frames speed up, it was the page, and the lower tier stays. If
+everything is down to `minimal` and the frames have not moved, it was never
+the animation: that interval becomes the cadence (`report().cadenceMs`), a
+frame only counts as dropped when it misses it, and the tier it started from
+comes back straight away, without the regret penalty below. It costs a few
+seconds at a lower tier on a capped display, once. When the display speeds up
+again, the threshold goes back to the target.
+
+`followCadence: false` turns this off and measures everything against
+`target`.
+
+### 5. Adaptive quality oscillates unless you fight it
 
 Drop quality → performance improves → raise quality → performance degrades →
 drop again. The animation pulses between two states, which is worse to look at
@@ -137,8 +164,9 @@ than either state on its own.
   visible stutter.
 - **Dwell time.** A condition must hold for a minimum interval to count.
   A single spike changes nothing.
-- **Regret.** If a tier is raised and immediately fails, that upgrade is
-  recorded, and the next attempt at the same tier costs proportionally longer.
+- **Regret.** Failures are counted per tier. Climbing into a tier that has
+  never failed takes 4 s of healthy frames; one that failed once takes 8 s,
+  twice 12 s.
 
 The constructor throws if `upMissRate >= downMissRate`, because without that
 asymmetry there is no hysteresis and the controller is guaranteed to oscillate.
@@ -179,7 +207,7 @@ looks slow in a profile, and the site crawls.
 
 | | |
 |---|---|
-| `new FrameBudget(opts)` | `target`, `window`, `onTierChange`, `onReport`, `reportEveryMs`, `respectReducedMotion` |
+| `new FrameBudget(opts)` | `target`, `window`, `onTierChange`, `onReport`, `reportEveryMs`, `respectReducedMotion`, `adaptToDevice`, `followCadence` |
 | `.start()` / `.stop()` | Self-driven rAF loop |
 | `.frame(t)` | Feed a frame from your own loop |
 | `.report()` | Current statistics |
@@ -220,8 +248,9 @@ npm run types # tsc --strict --checkJs over the JavaScript source
 npm run check # both
 ```
 
-61 tests. The suite is written around the failure modes, not the happy path —
-vsync jitter, background suspension, single spikes, oscillation, and the
+70 tests. The suite is written around the failure modes, not the happy path —
+vsync jitter, background suspension, single spikes, oscillation, a 30 Hz
+display that must not be mistaken for a slow page (and the reverse), and the
 sentinel bug where `0` was used to mean "not started" on a clock that legally
 starts at zero.
 

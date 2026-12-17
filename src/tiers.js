@@ -111,6 +111,28 @@ export class TierController {
   }
 
   /**
+   * Go back to a tier that was left on a false alarm.
+   *
+   * Leaving a tier counts against it (see `update`), so climbing back into it
+   * later takes longer. That is right when the tier really failed. It is wrong
+   * when the drop turned out to change nothing — the frames were slow for a
+   * reason the tier does not control — and then the tier should come back at
+   * once, without the penalty.
+   *
+   * @param {Tier} tier
+   */
+  restore(tier) {
+    if (!TIERS.includes(tier)) {
+      throw new RangeError(`TierController: tier must be one of ${TIERS.join(', ')}`);
+    }
+    const n = this._regret.get(tier) ?? 0;
+    if (n > 1) this._regret.set(tier, n - 1);
+    else this._regret.delete(tier);
+    this.tier = tier;
+    this.forget();
+  }
+
+  /**
    * Feed the controller the current state.
    *
    * @param {number} missRate Fraction of frames over threshold (0–1).
@@ -147,7 +169,9 @@ export class TierController {
         const previous = this.tier;
         this.tier = TIERS[this.index + 1];
         this._since = now;
-        // If we had just climbed into that tier and it already failed, note it.
+        // The tier being left has failed: note it, so climbing back into it
+        // costs more. This counts every failure, not only one right after a
+        // climb — the old comment here said otherwise, and the code never did.
         const n = this._regret.get(previous) ?? 0;
         this._regret.set(previous, n + 1);
         return this.tier;

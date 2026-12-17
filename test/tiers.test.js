@@ -92,3 +92,21 @@ test('time accumulated in one direction cannot pay the opposite dwell', () => {
   assert.equal(c.update(0.9, 4100), null, 'only 500 ms of failure have elapsed');
   assert.equal(c.update(0.9, 4201), 'minimal', 'the down dwell is now genuinely met');
 });
+
+test('restore() takes a false alarm back, penalty included', () => {
+  const c = new TierController({ dwellDownMs: 100, dwellUpMs: 1000 });
+  c.update(0.9, 0);
+  assert.equal(c.update(0.9, 200), 'reduced', 'leaving full counts against it');
+
+  c.restore('full');
+  assert.equal(c.tier, 'full');
+
+  // Drop again, and the climb back costs the plain 1 s: the penalty that the
+  // false alarm recorded is gone.
+  c.update(0.9, 300);
+  assert.equal(c.update(0.9, 500), 'reduced');
+  c.update(0.0, 600);
+  assert.equal(c.update(0.0, 2700), 'full', 'one recorded failure: 2 s, not 3');
+
+  assert.throws(() => c.restore('ultra'), RangeError);
+});
