@@ -19,6 +19,9 @@
   button:hover{border-color:var(--acc);color:var(--acc)}
   b{color:var(--acc);font-weight:600}
   .note{border-left:2px solid var(--line);padding-left:12px}
+  /* Two lines reserved: the status grows a clause while it waits to climb,
+     and on a narrow screen that wrapped and pushed the whole page down. */
+  .status{color:var(--dim);min-height:3.2em;font-variant-numeric:tabular-nums}
 </style>
 </head>
 <body>
@@ -36,8 +39,8 @@
   <div class="row">
     <button id="load">add load</button>
     <button id="clear">stop load</button>
-    <span id="tier" style="color:var(--dim)">tier: full</span>
   </div>
+  <p id="tier" class="status">tier: full</p>
 </div>
 
 <script type="module">
