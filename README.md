@@ -24,7 +24,7 @@ new FrameBudget({
 ## Install
 
 ```bash
-npm install github:eimaieros/framebudget#v0.3.0
+npm install github:eimaieros/framebudget
 ```
 
 Or copy `src/`: it is plain ES modules. (`framebudget` on npm is someone else's package.)
