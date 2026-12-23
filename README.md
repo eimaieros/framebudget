@@ -32,7 +32,8 @@ This library is those techniques, made measurable and automatic.
 
 ## Install
 
-Straight from the repository — no npm release yet:
+Straight from the repository. The `framebudget` on npm is a different package,
+by someone else, first published in October 2026:
 
 ```bash
 # Pinned to a release. Without the tag npm gives you whatever `main`
