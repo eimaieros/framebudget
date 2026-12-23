@@ -2,35 +2,41 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Sampler } from '../src/sampler.js';
 
-test('the mean hides what the user feels; p95 does not', () => {
-  const s = new Sampler(100);
-  for (let i = 0; i < 99; i++) s.push(16);
-  s.push(400);
-
-  // Mean ≈ 19.8 ms. Looks healthy. It is not.
-  const mean = (99 * 16 + 400) / 100;
-  assert.ok(mean < 20, 'the mean disguises the problem');
-
-  assert.equal(s.median, 16, 'the typical frame is fine');
-  assert.equal(s.p95, 16, 'at 1 in 100, p95 does not see it yet');
-  assert.equal(s.percentile(1), 400, 'p100 does');
-});
-
-test('percentiles with a real tail', () => {
+test('p95 sees a tail that the median does not', () => {
   const s = new Sampler(100);
   for (let i = 0; i < 90; i++) s.push(16);
   for (let i = 0; i < 10; i++) s.push(120);
   assert.equal(s.median, 16);
-  assert.equal(s.p95, 120, 'p95 catches a 10% tail');
+  assert.equal(s.p95, 120);
+  assert.equal(s.percentile(1), 120);
 });
 
-test('the window slides — the past falls out', () => {
+test('what the dropped frames waited for', () => {
+  const s = new Sampler(100);
+  assert.equal(s.cause(25, 16.7), null, 'nothing measured');
+  for (let i = 0; i < 20; i++) s.push(16.7, 16);
+  assert.equal(s.cause(25, 16.7), null, 'nothing dropped, however busy');
+  for (let i = 0; i < 10; i++) s.push(33.3, 21);
+  assert.equal(s.cause(25, 16.7), 'cpu', '21 ms of work do not fit in 16.7');
+  for (let i = 0; i < 11; i++) s.push(33.3, 4);
+  assert.equal(s.cause(25, 16.7), 'gpu', 'most were ready after 4 ms, and still late');
+  assert.equal(s.work, 16);
+});
+
+test('frames with no main thread time are left out of the cause', () => {
+  const s = new Sampler(8);
+  for (let i = 0; i < 8; i++) s.push(40);
+  assert.equal(s.cause(25, 16.7), null);
+  assert.equal(s.work, 0);
+});
+
+test('old frames fall out of the window', () => {
   const s = new Sampler(10);
   for (let i = 0; i < 10; i++) s.push(100);
   assert.equal(s.median, 100);
   for (let i = 0; i < 10; i++) s.push(16);
-  assert.equal(s.median, 16, 'old samples were overwritten');
-  assert.equal(s.count, 10, 'the window does not grow');
+  assert.equal(s.median, 16);
+  assert.equal(s.count, 10);
 });
 
 test('missRate counts what crosses the threshold', () => {

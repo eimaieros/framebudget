@@ -1,115 +1,190 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>framebudget — adaptive quality demo</title>
+<title>framebudget: animation that turns itself down</title>
+<meta name="description" content="Slow this page down, on the main thread or on the GPU, and watch it find out which and turn the right thing down.">
 <style>
-  :root{--bg:#08080a;--fg:#ececed;--dim:#777782;--acc:#ff3d1f;--line:rgba(255,255,255,.1)}
-  *{margin:0;padding:0;box-sizing:border-box}
-  body{background:var(--bg);color:var(--fg);font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;
-       min-height:100vh;display:grid;place-items:center;padding:24px}
-  canvas{display:block;border:1px solid var(--line);border-radius:4px;background:#000}
-  .wrap{display:grid;gap:16px;max-width:760px;width:100%}
-  h1{font-size:20px;letter-spacing:-.01em;font-weight:600}
-  p{color:var(--dim);max-width:62ch}
-  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-  button{font:inherit;color:var(--fg);background:transparent;border:1px solid var(--line);
-         border-radius:999px;padding:7px 15px;cursor:pointer;transition:.25s}
-  button:hover{border-color:var(--acc);color:var(--acc)}
-  b{color:var(--acc);font-weight:600}
-  .note{border-left:2px solid var(--line);padding-left:12px}
-  /* Two lines reserved: the status grows a clause while it waits to climb,
-     and on a narrow screen that wrapped and pushed the whole page down. */
-  .status{color:var(--dim);min-height:3.2em;font-variant-numeric:tabular-nums}
+  :root {
+    color-scheme: dark;
+    --bg: #0b0b0c; --panel: #151517; --line: #2a2a2d;
+    --fg: #edebe6; --dim: #a5a29b; --accent: #ff5b2e; --main: #ffb39b; --rest: #56555a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 1rem/1.55 system-ui, -apple-system, 'Segoe UI', sans-serif; }
+  main { max-width: 60rem; margin: 0 auto; padding: clamp(1.5rem, 5vw, 3.5rem) clamp(1.25rem, 5vw, 3rem) 4rem; }
+  h1 { font-size: clamp(2.5rem, 9vw, 5rem); line-height: 1; letter-spacing: -.05em; font-weight: 800; margin: 0 0 1rem; }
+  p { max-width: 40rem; margin: 0 0 1.25rem; color: var(--dim); }
+  h1 + p { color: var(--fg); font-size: clamp(1.1rem, 2.2vw, 1.3rem); line-height: 1.45; }
+  a { color: var(--accent); text-underline-offset: .2em; }
+  #stage { position: relative; aspect-ratio: 2; border-radius: 1rem; overflow: hidden; background: #000; }
+  #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #strip { display: block; width: 100%; height: 6.5rem; margin-top: 1rem; }
+  .key { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; margin: .5rem 0 1.5rem; padding: 0; list-style: none; color: var(--dim); font-size: .9rem; }
+  .key i { display: inline-block; width: .75rem; height: .75rem; border-radius: 2px; margin-right: .45rem; }
+  .buttons { display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: 1.25rem; }
+  button { font: inherit; color: var(--fg); background: none; border: 1px solid #5a5a5e; border-radius: 99px; padding: .5rem 1.1rem; cursor: pointer; }
+  button:hover { border-color: var(--fg); }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+  #said { min-height: 3.1em; font-size: 1.1rem; color: var(--fg); }
 </style>
 </head>
 <body>
-<div class="wrap">
+<main>
   <h1>framebudget</h1>
-  <p class="note">
-    Particles render at the quality the device can actually sustain. Press
-    <b>add load</b> to block the main thread on purpose. The tier drops within
-    about a second; climbing back takes roughly <b>eight seconds per step</b>,
-    and longer for a step that has already failed once. That asymmetry is
-    deliberate: being wrong while protecting costs little, being wrong while
-    recovering costs a visible stutter. The panel at the bottom right is the HUD.
-  </p>
-  <canvas id="c" width="760" height="380"></canvas>
-  <div class="row">
-    <button id="load">add load</button>
-    <button id="clear">stop load</button>
+  <p>Slow this page down, on the main thread or on the GPU. It finds out which, and turns the right thing down: fewer particles, or fewer pixels.</p>
+  <div class="buttons">
+    <button type="button" id="cpu">Slow the main thread</button>
+    <button type="button" id="gpu">Slow the GPU</button>
+    <button type="button" id="stop">Stop both</button>
   </div>
-  <p id="tier" class="status">tier: full</p>
-</div>
+  <p id="said" role="status">Measuring</p>
+  <div id="stage"><canvas id="cloud"></canvas><canvas id="dust"></canvas></div>
+  <canvas id="strip" role="img" aria-label="The last frames, one bar each: how long it took, and how much of that was the main thread"></canvas>
+  <ul class="key">
+    <li><i style="background:var(--main)"></i>main thread</li>
+    <li><i style="background:var(--rest)"></i>waiting for the GPU or the screen</li>
+    <li><i style="background:var(--accent)"></i>longer than this and the frame was dropped</li>
+  </ul>
+  <p>It goes down after about a second of dropped frames, and up only after four good ones, or eight if that tier has failed before. <a href="https://github.com/eimaieros/framebudget">Code and documentation</a>, by <a href="https://rodrigofigueiredo.dev">Rodrigo Figueiredo</a>.</p>
+</main>
 
 <script type="module">
-import { FrameBudget, Hud } from '../src/index.js';
+import { FrameBudget } from '../src/index.js';
 
-const cv = document.getElementById('c');
-const ctx = cv.getContext('2d');
-const label = document.getElementById('tier');
-
-const COUNT = { full: 2600, reduced: 700, minimal: 120 };
-let count = COUNT.full;
-
-const P = Array.from({ length: COUNT.full }, () => ({
-  x: Math.random() * cv.width,
-  y: Math.random() * cv.height,
-  vx: (Math.random() - .5) * 1.4,
-  vy: (Math.random() - .5) * 1.4,
-}));
+const $ = (id) => document.getElementById(id);
+const PARTICLES = { full: 2600, reduced: 800, minimal: 150 };
+const PIXELS = { full: 1, reduced: 0.6, minimal: 0.3 };
+let particles = PARTICLES.full;
+let pixels = PIXELS.full;
+let because = null;
 
 const fb = new FrameBudget({
-  target: 60,
-  onTierChange(tier) { count = COUNT[tier]; },
-}).start();
+  timeEveryFrame: true, // for the bars
+  onTierChange(tier, { cause }) {
+    because = tier === 'full' ? null : cause ?? because;
+    // The cause says what to turn down. On the way up, both come back.
+    if (because !== 'gpu') particles = PARTICLES[tier];
+    if (because !== 'cpu') pixels = PIXELS[tier];
+    if (tier === 'full') { particles = PARTICLES.full; pixels = PIXELS.full; }
+    resize();
+  },
+});
 
-/**
- * The label used to be written only inside `onTierChange`, and that made
- * recovery look broken. Frames come back the instant the load stops, but the
- * tier does not: recovery needs 4 s of health per step, doubled for a step that
- * has already failed once, so climbing back from `minimal` takes around
- * sixteen seconds. During all of it the line sat there showing a p95 measured
- * ten seconds earlier, and the honest reading of that is "nothing is happening".
- *
- * The slowness is the point — see the asymmetry argument in the README — so the
- * fix is not to speed it up. It is to say what the controller is waiting for.
- */
-function paintStatus() {
-  const r = fb.report();
-  const base = `tier: ${r.tier} — p95 ${r.p95Ms.toFixed(1)} ms`;
-  label.textContent = r.tier !== 'full' && r.missRate < 0.02
-    ? `${base} · frames healthy — holding before it climbs back`
-    : base;
+/* The cloud: a shader that can be made as slow as you like. */
+const cloud = $('cloud');
+const gl = cloud.getContext('webgl2');
+let weight = 1;
+let uniforms = {};
+if (gl) {
+  const program = gl.createProgram();
+  const add = (type, source) => { const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s); gl.attachShader(program, s); };
+  add(gl.VERTEX_SHADER, `#version 300 es
+    void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`);
+  add(gl.FRAGMENT_SHADER, `#version 300 es
+    precision highp float;
+    uniform vec2 size; uniform float time; uniform int weight; out vec4 colour;
+    float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+    float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+    void main() {
+      vec2 p = gl_FragCoord.xy / size.y * 3.0;
+      float sum = 0.0;
+      for (int n = 0; n < weight; n++) {
+        float a = 0.5; vec2 q = p + time * 0.05 + float(n) * 0.0001;
+        for (int i = 0; i < 6; i++) { sum += a * noise(q) / float(weight); q = q * 2.03 + 1.7; a *= 0.5; }
+      }
+      colour = vec4(mix(vec3(0.03, 0.03, 0.035), vec3(0.62, 0.2, 0.09), smoothstep(0.35, 0.95, sum)), 1.0);
+    }`);
+  gl.linkProgram(program);
+  gl.useProgram(program);
+  uniforms = Object.fromEntries(['size', 'time', 'weight'].map((name) => [name, gl.getUniformLocation(program, name)]));
 }
-setInterval(paintStatus, 250);
-paintStatus();
 
-new Hud(fb).mount();
+const dust = $('dust').getContext('2d');
+const strip = $('strip').getContext('2d');
+const specks = Array.from({ length: PARTICLES.full }, () => ({ x: Math.random(), y: Math.random(), vx: (Math.random() - 0.5) / 600, vy: (Math.random() - 0.5) / 300 }));
 
-// Deliberate main-thread blocking, to show the controller reacting.
-let load = 0;
-document.getElementById('load').onclick = () => { load += 9; };
-document.getElementById('clear').onclick = () => { load = 0; };
-
-(function draw() {
-  if (load) {
-    const until = performance.now() + load;
-    while (performance.now() < until) { /* deliberate block */ }
+function resize() {
+  const ratio = Math.min(devicePixelRatio || 1, 2);
+  const { width, height } = $('stage').getBoundingClientRect();
+  cloud.width = Math.round(width * ratio * pixels);
+  cloud.height = Math.round(height * ratio * pixels);
+  for (const c of [dust, strip]) {
+    const box = c.canvas.getBoundingClientRect();
+    c.canvas.width = Math.round(box.width * ratio);
+    c.canvas.height = Math.round(box.height * ratio);
+    c.setTransform(ratio, 0, 0, ratio, 0, 0);
   }
-  ctx.fillStyle = 'rgba(8,8,10,.28)';
-  ctx.fillRect(0, 0, cv.width, cv.height);
-  ctx.fillStyle = '#ff3d1f';
-  for (let i = 0; i < count; i++) {
-    const p = P[i];
-    p.x += p.vx; p.y += p.vy;
-    if (p.x < 0 || p.x > cv.width) p.vx *= -1;
-    if (p.y < 0 || p.y > cv.height) p.vy *= -1;
-    ctx.fillRect(p.x, p.y, 1.6, 1.6);
-  }
+}
+addEventListener('resize', resize);
+resize();
+
+let block = 0;
+$('cpu').onclick = () => { block += 12; };
+$('gpu').onclick = () => { weight *= 3; };
+$('stop').onclick = () => { block = 0; weight = 1; };
+
+const frames = [];
+
+requestAnimationFrame(function draw(now) {
   requestAnimationFrame(draw);
-})();
+  fb.frame(now);
+  if (fb.last) frames.push(fb.last);
+  if (frames.length > 400) frames.shift();
+
+  const until = performance.now() + block;
+  while (performance.now() < until);
+
+  if (gl) {
+    gl.viewport(0, 0, cloud.width, cloud.height);
+    gl.uniform2f(uniforms.size, cloud.width, cloud.height);
+    gl.uniform1f(uniforms.time, now / 1000);
+    gl.uniform1i(uniforms.weight, weight);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  const { width, height } = $('stage').getBoundingClientRect();
+  dust.clearRect(0, 0, width, height);
+  dust.fillStyle = '#ffd9cc';
+  for (let i = 0; i < particles; i++) {
+    const s = specks[i];
+    s.x = (s.x + s.vx + 1) % 1;
+    s.y = (s.y + s.vy + 1) % 1;
+    dust.fillRect(s.x * width, s.y * height, 1.6, 1.6);
+  }
+  chart();
+});
+
+function chart() {
+  const box = $('strip').getBoundingClientRect();
+  const y = (ms) => box.height - Math.min(ms, 75) / 75 * box.height;
+  const wide = 4;
+  const shown = frames.slice(-Math.floor(box.width / wide));
+  strip.clearRect(0, 0, box.width, box.height);
+  shown.forEach(({ ms, workMs }, i) => {
+    const main = Math.min(workMs ?? 0, ms);
+    strip.fillStyle = '#56555a';
+    strip.fillRect(i * wide, y(ms), wide - 1, box.height - y(ms));
+    strip.fillStyle = '#ffb39b';
+    strip.fillRect(i * wide, y(main), wide - 1, box.height - y(main));
+  });
+  strip.fillStyle = '#ff5b2e';
+  strip.fillRect(0, y(fb.dropMs), box.width, 1.5);
+}
+
+const WHO = { cpu: 'the main thread', gpu: 'the GPU' };
+setInterval(() => {
+  const { tier, missRate, cause, reducedMotion } = fb.report();
+  let count = 0;
+  for (let ms = 0; count < frames.length && ms < 1000; count++) ms += frames.at(-1 - count).ms;
+  const rate = `${count} frames in the last second. `;
+  $('said').textContent = reducedMotion ? `${rate}You asked for less motion, so it stays at its lowest.`
+    : cause && missRate > 0.02 ? `${rate}Dropping ${(missRate * 100).toFixed(0)}%, because of ${WHO[cause]}.${tier === 'full' ? '' : ` Quality is ${tier}.`}`
+    : tier === 'full' ? `${rate}Nothing dropped, full quality.`
+    : `${rate}Nothing dropped at ${tier} quality. If it stays that way, it tries the next one up.`;
+}, 300);
 </script>
 </body>
 </html>

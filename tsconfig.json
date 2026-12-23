@@ -1,19 +1,16 @@
 {
   "compilerOptions": {
-    "allowJs": true,
-    "checkJs": true,
-    "declaration": true,
-    "emitDeclarationOnly": true,
-    "outDir": "types",
-    // Explicit because TypeScript 7 requires it: without it, tsc stops with
-    // TS5011 rather than inferring "src" as it used to. One line, and it
-    // means the same thing under 5 and 7.
-    "rootDir": "src",
     "target": "ES2022",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "allowJs": true,
+    "checkJs": true,
     "strict": true,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": "src",
+    "outDir": "types",
     "skipLibCheck": true
   },
   "include": ["src/**/*.js"]

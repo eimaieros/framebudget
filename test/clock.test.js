@@ -27,11 +27,19 @@ test('rAF suspension is not mistaken for jank', () => {
   c.tick(0);
   c.tick(16);
 
-  // The tab spent 40 s in the background without `hidden` being observed.
-  // This is the real bug that motivated the module: without this, 40000.
+  // 40 seconds in the background, without ever seeing `hidden`.
   assert.equal(c.tick(40016), null, 'the pause is discarded, not measured');
   assert.equal(c.discarded, 1);
   assert.equal(c.tick(40032), 16, 'and it carries on normally afterwards');
+});
+
+test('one long gap is a pause, and two in a row are a very slow page', () => {
+  const c = new Clock({ now: () => 0, hidden: () => false });
+  c.tick(0);
+  assert.equal(c.tick(400), null);
+  assert.equal(c.tick(800), 400);
+  assert.equal(c.tick(1200), 400);
+  assert.equal(c.discarded, 1);
 });
 
 test('non-monotonic clocks do not poison the statistics', () => {

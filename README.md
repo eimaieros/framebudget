@@ -1,271 +1,105 @@
 # framebudget
 
-**A runtime frame budget for animated websites.** It measures what the user
-actually feels, and turns the animation down before they feel it.
+Animation that turns itself down when a device can't keep up. It measures the frames people actually get, finds out whether the main thread or the GPU is holding them back, and lowers the quality before the page stutters for long.
 
 [![CI](https://github.com/eimaieros/framebudget/actions/workflows/ci.yml/badge.svg)](https://github.com/eimaieros/framebudget/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![No dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
-![14.2 KB minified](https://img.shields.io/badge/minified-14.2%20KB-informational)
 
-No dependencies. 14.2 KB minified, 4.5 KB gzipped. Ships TypeScript types.
-
-[![framebudget: frame times per frame, with the quality tier dropping from full to reduced and back](.github/preview.webp)](https://rodrigofigueiredo.dev/framebudget/)
-
----
-
-## Why this exists
-
-Most award-winning websites score around 40 on Lighthouse. That isn't
-incompetence — it's that nobody measures animation *after* it ships.
-
-Every performance tool we have measures **loading**: LCP, CLS, TTFB, INP. Then
-it stops. What happens over the next ninety seconds, while someone scrolls
-through the work, is measured by nothing at all.
-
-I built a portfolio with a WebGL background, a fluid simulation, 84 instanced
-meshes and a 144-tile image mosaic, and held Lighthouse above 90. The
-techniques that made that possible are folklore scattered across blog posts.
-This library is those techniques, made measurable and automatic.
-
----
-
-## Install
-
-Straight from the repository. The `framebudget` on npm is a different package,
-by someone else, first published in October 2026:
-
-```bash
-# Pinned to a release. Without the tag npm gives you whatever `main`
-# is right now, which is not a dependency, it is a subscription.
-npm install github:eimaieros/framebudget#v0.2.0
-```
-
-Or copy `src/` into your project. It's ES modules with no dependencies, so
-there is nothing to build.
-
-## Use
+[![The demo: a cloud and particles, one bar per frame, and a line saying what is slow](.github/preview.webp)](https://rodrigofigueiredo.dev/framebudget/)
 
 ```js
 import { FrameBudget } from 'framebudget';
 
-const fb = new FrameBudget({
-  target: 60,
-  onTierChange(tier) {
-    // 'full' | 'reduced' | 'minimal'
-    renderer.setPixelRatio(tier === 'full' ? 2 : 1);
-    particles.count = { full: 5000, reduced: 1500, minimal: 0 }[tier];
+new FrameBudget({
+  onTierChange(tier, { cause }) {
+    // tier: 'full', 'reduced' or 'minimal'
+    if (cause === 'gpu') renderer.setPixelRatio({ full: 2, reduced: 1, minimal: 0.5 }[tier]);
+    else particles.count = { full: 5000, reduced: 1500, minimal: 0 }[tier];
   },
 }).start();
 ```
 
-Already have an animation loop? Don't start a second one:
+[**Try it →**](https://rodrigofigueiredo.dev/framebudget/) No dependencies, under 5 KB gzipped, TypeScript types included.
+
+## Install
+
+```bash
+npm install github:eimaieros/framebudget#v0.3.0
+```
+
+Or copy `src/`: it is plain ES modules. (`framebudget` on npm is someone else's package.)
+
+With a loop of your own, call `frame()` in it instead of `start()`:
 
 ```js
 gsap.ticker.add((time) => fb.frame(time * 1000));
 ```
 
-The first caller-driven frame starts the optional task/frame observers too;
-manual-loop reports carry the same diagnostics as `.start()` reports.
+## How it decides
 
-Read the numbers whenever you want:
+**A frame is dropped when it misses its turn**, not when it is over budget. A perfect 60 Hz screen delivers a frame every 16.7 ms, and the budget is 16.667. So the line is at one and a half frames, 25 ms at 60 fps.
 
-```js
-fb.report();
-// { fps: 58.9, medianMs: 17.0, p95Ms: 41.2, missRate: 0.08,
-//   cadenceMs: 16.7, samples: 120, discarded: 2, tier: 'reduced',
-//   longTasks: 3, longestTaskMs: 214, longFrames: 2,
-//   longestFrameMs: 96, blockingDurationMs: 44,
-//   longestBlockingDurationMs: 31,
-//   forcedStyleAndLayoutMs: 7, reducedMotion: false }
-```
+**Down fast, up slowly.** A tier goes down after 0.6 seconds with more than 20% of the frames dropped. It goes up after 4 seconds with less than 2%, and after 8 if that tier has failed before, or it would swing between the two for ever.
 
-Development overlay:
+**CPU or GPU.** Once frames are being dropped, it times the main thread's part of each one: from the start of the frame until the scripts have run and the page is laid out. A `ResizeObserver` is told about new sizes at exactly that point, so a hidden 1-pixel element is enough to find it. If that part alone doesn't fit in a frame, the cause is `'cpu'`: draw fewer things. If it was done in time and the frame came late anyway, the cause is `'gpu'`: draw fewer pixels.
 
-```js
-import { Hud } from 'framebudget';
-if (import.meta.env.DEV) new Hud(fb).mount();
-```
+Timing the whole frame would be simpler, and wrong. Chrome makes the main thread wait for a busy GPU, so a slow shader looks like a slow script.
 
----
+**A slow screen isn't a slow page.** An iPhone saving battery shows a frame every 33 ms. So does a page that needs 20 ms per frame, because it misses every other turn. The numbers are the same, and only the page should be turned down. framebudget lowers the tiers and looks: if the frames get faster it was the page. If nothing changes, it was the screen, so it measures against 33 ms from then on and gives the first tier back.
 
-## The five decisions worth explaining
+**Reduced motion wins.** While the visitor asks for less motion the tier stays at `minimal`, however good the frames are.
 
-Everything here came out of a bug I actually shipped.
+Time in a hidden tab doesn't count. On a device that is clearly small, or with Data Saver on, it starts lower, and the frames decide from there.
 
-### 1. `requestAnimationFrame` lies in background tabs
+## The report
 
-rAF is suspended in background tabs, unfocused windows and power-saving mode.
-A naive frame timer sees a 40-second gap when the tab comes back, concludes the
-site catastrophically stalled, and drops quality to minimum — for a user who
-just returned to a site that was fine.
-
-`Clock` discards any interval over 250 ms as a *pause*, not slowness, and
-returns `null` rather than a number. Returning `null` is deliberate: it forces
-the caller to handle the absence of a measurement instead of letting a zero or
-a huge value slide silently into the statistics.
-
-### 2. The mean hides exactly what the user feels
-
-59 frames at 16 ms and one at 200 ms averages to 19 ms. Looks healthy. But
-nobody perceives an average — they perceive the 200 ms frame, and they call it
-"the site is stuttering". Smoothness lives in the tail of the distribution.
-
-`Sampler` keeps a sliding window and works in percentiles. **p95 answers the
-question that matters: how bad is this when it goes bad?**
-
-### 3. A dropped frame is not "over budget"
-
-This one was a bug in my own first version. At 60 fps the budget is 16.667 ms,
-and real displays deliver frames at 16.7 ms because of vsync rounding. Compared
-directly against the budget, *every* frame failed, the miss rate read 100%, and
-the controller degraded a site that was perfect.
-
-A frame is only genuinely lost when it takes long enough to miss the **next**
-vsync. Hence a 1.5× threshold — 25 ms at 60 fps, which is unambiguous, and
-leaves normal jitter alone.
-
-### 4. A slow display is not a slow page
-
-An iPhone in Low Power Mode hands the page a frame every 33 ms. Against a
-25 ms threshold that is a 100% miss rate, and the first version turned the
-animation down on a phone that was running exactly as fast as it was allowed
-to.
-
-The obvious fix is to treat any steady slow rate as the display's rate. I
-shipped that in the portfolio first, and it is wrong for a different phone: a
-60 Hz screen whose frames take 20 ms to draw also delivers one every 33 ms,
-because each frame misses a vsync and waits for the next. Same numbers,
-opposite answer. That one should be turned down, because that is what gets it
-back to 60.
-
-Timing alone cannot separate the two, so the library tests it. When even the
-fastest tenth of frames is slow, it drops tiers as it normally would and
-watches. If the frames speed up, it was the page, and the lower tier stays. If
-everything is down to `minimal` and the frames have not moved, it was never
-the animation: that interval becomes the cadence (`report().cadenceMs`), a
-frame only counts as dropped when it misses it, and the tier it started from
-comes back straight away, without the regret penalty below. It costs a few
-seconds at a lower tier on a capped display, once. When the display speeds up
-again, the threshold goes back to the target.
-
-`followCadence: false` turns this off and measures everything against
-`target`.
-
-### 5. Adaptive quality oscillates unless you fight it
-
-Drop quality → performance improves → raise quality → performance degrades →
-drop again. The animation pulses between two states, which is worse to look at
-than either state on its own.
-
-`TierController` uses three defences at once:
-
-- **Asymmetric thresholds.** Degrade at 20% miss rate, recover at 2%. Being
-  wrong while protecting costs little; being wrong while recovering costs a
-  visible stutter.
-- **Dwell time.** A condition must hold for a minimum interval to count.
-  A single spike changes nothing.
-- **Regret.** Failures are counted per tier. Climbing into a tier that has
-  never failed takes 4 s of healthy frames; one that failed once takes 8 s,
-  twice 12 s.
-
-The constructor throws if `upMissRate >= downMissRate`, because without that
-asymmetry there is no hysteresis and the controller is guaranteed to oscillate.
-
-One thing measurement never overrules: `prefers-reduced-motion`. With it on,
-the tier sits at `minimal` for as long as the setting stays on, however good
-the frames are, and it follows the setting if the visitor changes it while the
-page is open. Until November 2026 it only set the *starting* tier, and on a
-fast device the controller climbed back to `full` within seconds. Pass
-`respectReducedMotion: false` if your page handles reduced motion itself.
-
----
-
-## Layout thrash detector
-
-Development only. Wraps the properties that force synchronous layout and counts
-read↔write alternations:
+`fb.report()` at any time, and in `onTierChange` with the frames that caused it:
 
 ```js
-import { watchLayoutThrash } from 'framebudget';
-
-watchLayoutThrash(() => {
-  for (const el of items) {
-    const y = el.getBoundingClientRect().top;   // read  → forces layout
-    el.style.transform = `translateY(${y}px)`;  // write → invalidates it
-  }
-});
-// [framebudget] 9 layout read/write alternations (10 reads, 10 writes).
-// Each one forces a recalculation. Batch all reads first, then write.
+{
+  tier: 'reduced', fps: 30, medianMs: 33.3, p95Ms: 50.1,
+  missRate: 0.71, cause: 'cpu', workMs: 24.6, cadenceMs: 16.7,
+  slowestScript: { url: 'https://example.com/app.js', name: 'updateParticles', ms: 412 },
+  // …
+}
 ```
 
-Ten elements, ten full layout recalculations per frame. No individual function
-looks slow in a profile, and the site crawls.
-
----
+`workMs` is the main thread's part of the median frame, while it is being timed. `slowestScript` comes from the Long Animation Frames API: frames over 50 ms, in Chrome and Edge only. The rest works everywhere. All the fields are described in the types.
 
 ## API
 
+| option | default | |
+|---|---|---|
+| `target` | `60` | frames per second to aim for |
+| `onTierChange` | | `(tier, report) => {}`, also once at the start if that isn't `'full'` |
+| `onReport` | | `(report) => {}`, every `reportEveryMs` |
+| `reportEveryMs` | `1000` | |
+| `respectReducedMotion` | `true` | |
+| `adaptToDevice` | `true` | start lower on a small device |
+| `followCadence` | `true` | look for a screen slower than the target |
+| `timeEveryFrame` | `false` | time the main thread all the time, for a graph |
+| `window` | `120` | how many frames to judge by |
+
 | | |
 |---|---|
-| `new FrameBudget(opts)` | `target`, `window`, `onTierChange`, `onReport`, `reportEveryMs`, `respectReducedMotion`, `adaptToDevice`, `followCadence` |
-| `.start()` / `.stop()` | Self-driven rAF loop |
-| `.frame(t)` | Feed a frame from your own loop |
-| `.report()` | Current statistics |
-| `.tier` | `'full' \| 'reduced' \| 'minimal'` |
-| `new Hud(fb).mount()` | Development overlay |
-| `watchLayoutThrash(fn)` | Forced-layout detector |
+| `fb.start()`, `fb.stop()` | its own loop |
+| `fb.frame(ms)` | one frame of yours |
+| `fb.tier`, `fb.report()`, `fb.last` | now, and the last frame for a graph |
+| `new Hud(fb).mount()` | a small panel for development |
+| `watchLayoutThrash(fn)` | runs `fn` and warns if it keeps reading layout right after changing a style |
 
-Building blocks are exported individually: `Clock`, `Sampler`, `TierController`,
-`LongTasks`, `LongAnimationFrames`.
+`Clock`, `Sampler`, `Work`, `TierController`, `LongTasks` and `LongAnimationFrames` are exported too.
 
----
-
-## Behaviour under absence
-
-Every browser API used here is optional, and every one of them is missing
-somewhere:
-
-| Missing | What happens |
-|---|---|
-| `PerformanceObserver` / `longtask` | Long-task counters stay at zero. Nothing else changes. |
-| `PerformanceObserver` / `long-animation-frame` | Long-frame, blocking and forced-layout counters stay at zero. |
-| `requestAnimationFrame` | `start()` becomes a no-op. `frame()` still works. |
-| `matchMedia` | `reducedMotion` reads `false`. |
-| `document` | The HUD refuses to mount. The library still measures. |
-
-Nothing throws because a browser is old. The only things that throw are
-programming errors, at construction time, where you can still fix them:
-a `target` of zero, a window of two frames, thresholds that guarantee
-oscillation.
-
----
+Whatever a browser doesn't have is left out of the report. Wrong options throw when you create it, not later.
 
 ## Tests
 
 ```bash
-npm test      # node:test, no framework
-npm run types # tsc --strict --checkJs over the JavaScript source
-npm run check # both
+npm test                                          # the decisions, in Node
+npx playwright install --only-shell chromium
+npm run test:browser                              # a page slowed on the CPU, and on the GPU
 ```
 
-70 tests. The suite is written around the failure modes, not the happy path —
-vsync jitter, background suspension, single spikes, oscillation, a 30 Hz
-display that must not be mistaken for a slow page (and the reverse), and the
-sentinel bug where `0` was used to mean "not started" on a clock that legally
-starts at zero.
+## License
 
-The source is JavaScript; the `.d.ts` files are generated from its JSDoc by
-`tsc --emitDeclarationOnly` and are not committed — generated output kept
-beside its source is how the two end up disagreeing. `prepare` runs the
-generation on install, so a git dependency gets its types built on the way in.
-
----
-
-## Contributing
-
-Issues and pull requests are welcome. `npm test` runs the suite.
-
-## Licence
-
-MIT © [Rodrigo Figueiredo](https://rodrigofigueiredo.dev)
+[MIT](LICENSE)

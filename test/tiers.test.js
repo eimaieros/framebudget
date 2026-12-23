@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TierController } from '../src/tiers.js';
 
-test('without asymmetry there is no hysteresis, and the constructor refuses', () => {
+test('thresholds that would make it swing for ever are refused', () => {
   assert.throws(() => new TierController({ downMissRate: 0.2, upMissRate: 0.2 }), RangeError);
   assert.throws(() => new TierController({ downMissRate: 0.1, upMissRate: 0.3 }), RangeError);
 });
@@ -33,7 +33,7 @@ test('an isolated spike changes nothing', () => {
   const c = new TierController({ dwellDownMs: 600 });
   c.update(0.0, 0);
   c.update(0.9, 100);      // one bad sample
-  c.update(0.0, 200);      // back to normal — the timer restarts
+  c.update(0.0, 200);      // back to normal, so the timer restarts
   assert.equal(c.update(0.9, 500), null, 'the clock started over');
   assert.equal(c.tier, 'full');
 });
@@ -60,20 +60,20 @@ test('an upgrade that goes wrong makes the next one costlier', () => {
   c.update(0.0, 0);
   assert.equal(c.update(0.0, 1100), 'full');
 
-  // And immediately blows up. Back to reduced, and the upgrade is recorded.
+  // And fails there straight away.
   c.update(0.9, 1150);
   assert.equal(c.update(0.9, 1300), 'reduced');
 
-  // The same climb now demands twice the time: 1000 x (1 + 1 regret).
+  // The same climb now takes twice as long.
   c.update(0.0, 1400);
-  assert.equal(c.update(0.0, 2500), null, 'with regret, 1.1 s no longer suffices');
+  assert.equal(c.update(0.0, 2500), null, '1.1 s is no longer enough');
   assert.equal(c.update(0.0, 3500), 'full', 'it wants 2 s');
 });
 
-test('the dead zone between thresholds does nothing — that is its job', () => {
+test('between the two thresholds nothing changes', () => {
   const c = new TierController({ downMissRate: 0.2, upMissRate: 0.02, dwellDownMs: 10, dwellUpMs: 10, start: 'reduced' });
   for (let t = 0; t < 5000; t += 100) {
-    assert.equal(c.update(0.1, t), null, 'between 0.02 and 0.2 it stays put');
+    assert.equal(c.update(0.1, t), null);
   }
   assert.equal(c.tier, 'reduced');
 });
@@ -90,7 +90,7 @@ test('time accumulated in one direction cannot pay the opposite dwell', () => {
 
   assert.equal(c.update(0.9, 3600), null, 'the first bad sample starts a new timer');
   assert.equal(c.update(0.9, 4100), null, 'only 500 ms of failure have elapsed');
-  assert.equal(c.update(0.9, 4201), 'minimal', 'the down dwell is now genuinely met');
+  assert.equal(c.update(0.9, 4201), 'minimal', '600 ms of failure');
 });
 
 test('restore() takes a false alarm back, penalty included', () => {

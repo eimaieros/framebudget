@@ -46,11 +46,11 @@ test('it records duration, blocking and forced-layout attribution', () => {
       duration: 81,
       blockingDuration: 27,
       scripts: [
-        { forcedStyleAndLayoutDuration: 6 },
-        { forcedStyleAndLayoutDuration: 2.5 },
+        { forcedStyleAndLayoutDuration: 6, duration: 30, sourceURL: '/app.js', sourceFunctionName: 'tick' },
+        { forcedStyleAndLayoutDuration: 2.5, duration: 20, sourceURL: '/ads.js', invoker: 'TimerHandler:setTimeout' },
       ],
     },
-    { duration: 140, blockingDuration: 64, scripts: [] },
+    { duration: 140, blockingDuration: 64, scripts: [{ duration: 25, sourceURL: '/ads.js', invoker: 'TimerHandler:setTimeout' }] },
   ]);
   const loaf = new LongAnimationFrames();
   loaf.start();
@@ -60,6 +60,7 @@ test('it records duration, blocking and forced-layout attribution', () => {
   assert.equal(loaf.blockingMs, 91);
   assert.equal(loaf.longestBlockingMs, 64);
   assert.equal(loaf.forcedStyleAndLayoutMs, 8.5);
+  assert.deepEqual(loaf.slowestScript, { url: '/ads.js', name: 'TimerHandler:setTimeout', ms: 45 });
 });
 
 test('malformed browser entries cannot poison the report', () => {
@@ -90,6 +91,7 @@ test('start is idempotent and reset clears every aggregate', () => {
   assert.equal(loaf.blockingMs, 0);
   assert.equal(loaf.longestBlockingMs, 0);
   assert.equal(loaf.forcedStyleAndLayoutMs, 0);
+  assert.equal(loaf.slowestScript, null);
 });
 
 test('advertised support that throws degrades to unsupported', () => {

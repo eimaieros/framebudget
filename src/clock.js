@@ -1,86 +1,57 @@
+/** A single gap longer than this isn't a slow frame. The page was paused. */
+export const PAUSE_MS = 250;
+
 /**
- * @file The clock.
- *
- * Everything in this module exists because of one bug that took hours to find
- * on a real site: **`requestAnimationFrame` is suspended in background tabs,
- * unfocused windows and power-saving mode.**
- *
- * A naive frame timer measures the interval between frames and, when the tab
- * comes back, sees a 40-second gap. It concludes the site catastrophically
- * stalled, drops animation quality to minimum, and the user — who has just
- * returned — is shown a degraded site for no reason at all.
- *
- * The clock fixes that by explicitly discarding time spent hidden. This is not
- * a robustness detail: it is the difference between the measurement meaning
- * something and being noise.
+ * The time between frames, without the time nobody was looking. Browsers stop
+ * `requestAnimationFrame` in hidden tabs, so the first frame after one arrives
+ * with a gap of seconds that says nothing about the page.
  */
-
-/** Above this, the gap was not a slow frame — it was a pause. */
-const PAUSE_MS = 250;
-
 export class Clock {
   /**
    * @param {object} [opts]
-   * @param {() => number} [opts.now] Time source. Injectable for tests.
-   * @param {() => boolean} [opts.hidden] Whether the document is hidden.
+   * @param {() => number} [opts.now]
+   * @param {() => boolean} [opts.hidden]
    */
   constructor(opts = {}) {
-    const g = /** @type {any} */ (globalThis);
-    this._now = opts.now ?? (() => (g.performance?.now?.() ?? Date.now()));
-    this._hidden = opts.hidden ?? (() => g.document?.hidden === true);
+    this._now = opts.now ?? (() => globalThis.performance?.now?.() ?? Date.now());
+    this._hidden = opts.hidden ?? (() => globalThis.document?.hidden === true);
     /** @type {number|null} */
     this._last = null;
-    /** Frames discarded for being pauses rather than slowness. */
+    this._paused = false;
+    /** Gaps left out because they were pauses. */
     this.discarded = 0;
   }
 
-  /** Marks the start of a measurement session. */
   reset() {
     this._last = null;
+    this._paused = false;
   }
 
   /**
-   * Records a frame and returns the delta in ms, or `null` when the interval
-   * cannot be trusted (first frame, hidden tab, or a pause).
-   *
-   * Returning `null` instead of a number is deliberate: it forces the caller
-   * to decide what to do with a missing measurement, rather than letting a
-   * zero or a huge value slide silently into the statistics.
-   *
-   * @param {number} [t] Frame timestamp. Defaults to now.
+   * Milliseconds since the last frame, or null when that can't be trusted: the
+   * first frame, a hidden tab, a pause, or a clock that went backwards.
+   * @param {number} [t]
    * @returns {number|null}
    */
   tick(t) {
     const now = t ?? this._now();
-
-    // A bad timestamp must not turn every later delta into NaN. Manual loops
-    // are public API, so distrust their clock at the boundary.
     if (!Number.isFinite(now)) return null;
-
     if (this._hidden()) {
-      // Hidden: there is nothing to measure, and rAF may not even be running.
-      this._last = null;
+      this.reset();
       return null;
     }
-    if (this._last === null) {
-      this._last = now;
-      return null;
-    }
-
-    const delta = now - this._last;
+    const last = this._last;
     this._last = now;
-
-    if (delta > PAUSE_MS) {
-      // We came back from a suspension. The gap is real, but it is not jank.
+    if (last === null || now <= last) return null;
+    // Two such gaps in a row are no pause. That is a page at three frames a
+    // second, and it needs help the most.
+    const long = now - last > PAUSE_MS;
+    const pause = long && !this._paused;
+    this._paused = long;
+    if (pause) {
       this.discarded++;
       return null;
     }
-    if (delta <= 0) {
-      // Non-monotonic clocks and tests. Does not count.
-      return null;
-    }
-    return delta;
+    return now - last;
   }
 }
-
-export { PAUSE_MS };

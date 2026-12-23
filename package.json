@@ -1,7 +1,7 @@
 {
   "name": "framebudget",
-  "version": "0.2.0",
-  "description": "A runtime frame budget for animated websites. Measures what the user actually feels, and turns the animation down before they feel it.",
+  "version": "0.3.0",
+  "description": "Animation that turns itself down when a device can't keep up, and knows whether the CPU or the GPU is to blame.",
   "type": "module",
   "main": "./src/index.js",
   "types": "./types/index.d.ts",
@@ -18,12 +18,12 @@
     "LICENSE"
   ],
   "scripts": {
+    "types": "node tools/clean-types.js && tsc",
     "test": "node --test test/*.test.js",
-    "types": "tsc",
-    "check": "npm run types && npm test && npm run size && npm run contagem",
-    "prepare": "npm run types",
-    "size": "node tools/tamanho.js",
-    "contagem": "node tools/contagem.js"
+    "test:browser": "node --test test/browser/*.test.js",
+    "size": "node tools/size.js",
+    "check": "npm run types && npm test && npm run size && npm run test:browser",
+    "prepare": "npm run types"
   },
   "keywords": [
     "performance",
@@ -45,8 +45,9 @@
   "homepage": "https://rodrigofigueiredo.dev/framebudget/",
   "sideEffects": false,
   "devDependencies": {
-    "typescript": "^7.0.2",
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "playwright": "^1.66.1",
+    "typescript": "^7.1.2"
   },
   "bugs": {
     "url": "https://github.com/eimaieros/framebudget/issues"

@@ -1,77 +1,69 @@
-/**
- * @file Long animation frames.
- *
- * Long Tasks tell us when one task monopolised the main thread. The Long
- * Animation Frames API measures the user-facing unit instead: a frame whose
- * task and rendering work together exceeded 50 ms. It also exposes blocking
- * time and forced style/layout attribution, which are the difference between
- * "the frame was slow" and "layout work in a script made it slow".
- *
- * This is optional by design. The API is still not implemented in every
- * browser, so absence is a zeroed report rather than an exception.
- */
+/** Scripts remembered by name. A page that makes up new ones for ever doesn't get to fill the memory. */
+const MAX_SCRIPTS = 100;
 
+/**
+ * Frames of more than 50 ms, and the scripts in them, from the Long Animation
+ * Frames API. Chromium only; elsewhere everything stays at zero.
+ */
 export class LongAnimationFrames {
   constructor() {
-    /** @type {any} */
-    this._obs = null;
+    /** @type {PerformanceObserver|null} */
+    this._observer = null;
+    this.supported = globalThis.PerformanceObserver?.supportedEntryTypes?.includes('long-animation-frame') ?? false;
     this.count = 0;
     this.totalMs = 0;
     this.longestMs = 0;
     this.blockingMs = 0;
     this.longestBlockingMs = 0;
     this.forcedStyleAndLayoutMs = 0;
-    this.supported = false;
-
-    const g = /** @type {any} */ (globalThis);
-    const PO = g.PerformanceObserver;
-    if (!PO) return;
-    const types = PO.supportedEntryTypes;
-    if (Array.isArray(types) && !types.includes('long-animation-frame')) return;
-    this.supported = true;
+    /** @type {Map<string, { url: string, name: string, ms: number }>} */
+    this._scripts = new Map();
   }
 
   start() {
-    if (!this.supported || this._obs) return;
-    const g = /** @type {any} */ (globalThis);
+    if (!this.supported || this._observer) return;
     try {
-      this._obs = new g.PerformanceObserver((/** @type {any} */ list) => {
-        for (const entry of list.getEntries()) this._record(entry);
-      });
-      // No `buffered`: report() promises observations since start(), not work
-      // that happened before this instance existed.
-      this._obs.observe({ type: 'long-animation-frame' });
+      this._observer = new PerformanceObserver((list) => list.getEntries().forEach((entry) => this._record(entry)));
+      // Not `buffered`: the counts are since start(), not since the page loaded.
+      this._observer.observe({ type: 'long-animation-frame' });
     } catch {
-      // A browser may advertise an entry type and still reject observation.
       this.supported = false;
-      this._obs = null;
+      this._observer = null;
     }
   }
 
   /** @param {any} entry */
   _record(entry) {
-    const duration = finiteNonNegative(entry?.duration);
-    if (duration === null) return;
-
-    const blocking = finiteNonNegative(entry?.blockingDuration) ?? 0;
-    let forced = 0;
-    if (Array.isArray(entry?.scripts)) {
-      for (const script of entry.scripts) {
-        forced += finiteNonNegative(script?.forcedStyleAndLayoutDuration) ?? 0;
-      }
-    }
-
+    const ms = millis(entry?.duration);
+    if (ms === null) return;
+    const blocking = millis(entry.blockingDuration) ?? 0;
     this.count++;
-    this.totalMs += duration;
-    this.longestMs = Math.max(this.longestMs, duration);
+    this.totalMs += ms;
+    this.longestMs = Math.max(this.longestMs, ms);
     this.blockingMs += blocking;
     this.longestBlockingMs = Math.max(this.longestBlockingMs, blocking);
-    this.forcedStyleAndLayoutMs += forced;
+
+    for (const script of Array.isArray(entry.scripts) ? entry.scripts : []) {
+      this.forcedStyleAndLayoutMs += millis(script?.forcedStyleAndLayoutDuration) ?? 0;
+      const url = String(script?.sourceURL ?? '');
+      const name = String(script?.sourceFunctionName || script?.invoker || '');
+      const key = `${url} ${name}`;
+      const known = this._scripts.get(key) ?? { url, name, ms: 0 };
+      known.ms += millis(script?.duration) ?? 0;
+      if (this._scripts.has(key) || this._scripts.size < MAX_SCRIPTS) this._scripts.set(key, known);
+    }
+  }
+
+  /** The script that took the most time in long frames. */
+  get slowestScript() {
+    let slowest = null;
+    for (const script of this._scripts.values()) if (!slowest || script.ms > slowest.ms) slowest = script;
+    return slowest && { ...slowest };
   }
 
   stop() {
-    this._obs?.disconnect?.();
-    this._obs = null;
+    this._observer?.disconnect();
+    this._observer = null;
   }
 
   reset() {
@@ -81,12 +73,9 @@ export class LongAnimationFrames {
     this.blockingMs = 0;
     this.longestBlockingMs = 0;
     this.forcedStyleAndLayoutMs = 0;
+    this._scripts.clear();
   }
 }
 
 /** @param {unknown} value @returns {number|null} */
-function finiteNonNegative(value) {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-    ? value
-    : null;
-}
+export const millis = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null);

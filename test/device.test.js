@@ -3,12 +3,6 @@ import assert from 'node:assert/strict';
 import { readDevice, classify } from '../src/device.js';
 import { FrameBudget } from '../src/index.js';
 
-/**
- * These signals decide what the first second of a page looks like on a cheap
- * phone, so the thresholds are worth pinning. Every case here is a real device
- * class, not a made-up number.
- */
-
 test('a laptop starts at full', () => {
   const d = readDevice({ hardwareConcurrency: 8, deviceMemory: 8 });
   assert.equal(d.tier, 'full');
@@ -21,19 +15,15 @@ test('a two-core phone with 2GB starts at minimal', () => {
 });
 
 test('one weak signal alone only reaches reduced', () => {
-  // Two signals agreeing is worth more than either on its own, because each
-  // one is noisy enough to be misleading by itself.
   assert.equal(readDevice({ hardwareConcurrency: 2, deviceMemory: 8 }).tier, 'reduced');
   assert.equal(readDevice({ hardwareConcurrency: 8, deviceMemory: 2 }).tier, 'reduced');
 });
 
 test('a mid-range phone is not held back', () => {
-  // 4 cores and 4GB is a device that will probably cope. Guessing on the
-  // margin is how you end up degrading machines that were fine.
   assert.equal(readDevice({ hardwareConcurrency: 4, deviceMemory: 4 }).tier, 'full');
 });
 
-test('saveData is an instruction, not a hint', () => {
+test('Data Saver counts on any machine', () => {
   const d = readDevice({
     hardwareConcurrency: 16,
     deviceMemory: 8,
@@ -44,8 +34,7 @@ test('saveData is an instruction, not a hint', () => {
 });
 
 test('a slow connection alone does not degrade anything', () => {
-  // effectiveType describes the network. A fast phone on a train is not a
-  // slow phone, and drawing is not downloading.
+  // A fast phone on a train isn't a slow phone.
   const d = readDevice({
     hardwareConcurrency: 8,
     deviceMemory: 8,
@@ -56,8 +45,6 @@ test('a slow connection alone does not degrade anything', () => {
 });
 
 test('a browser that reports nothing gets no guess', () => {
-  // Safari does not implement deviceMemory and pins hardwareConcurrency. A
-  // device we cannot read is a device we do not guess about.
   const d = readDevice({});
   assert.equal(d.tier, 'full');
   assert.equal(d.cores, null);
@@ -65,20 +52,18 @@ test('a browser that reports nothing gets no guess', () => {
 });
 
 test('a navigator that throws on access does not take the page down', () => {
-  const hostil = {
+  const hostile = {
     get hardwareConcurrency() { throw new Error('no'); },
     get deviceMemory() { throw new Error('no'); },
   };
-  const d = readDevice(hostil);
+  const d = readDevice(hostile);
   assert.equal(d.tier, 'full');
 });
 
-test('nonsense values are ignored rather than believed', () => {
+test('nonsense values are ignored', () => {
   assert.equal(readDevice({ hardwareConcurrency: 0, deviceMemory: -1 }).tier, 'full');
   assert.equal(readDevice({ hardwareConcurrency: NaN, deviceMemory: 'lots' }).tier, 'full');
 });
-
-// ── wiring ───────────────────────────────────────────────────────────────────
 
 test('FrameBudget starts in the tier the device suggests', () => {
   const fb = new FrameBudget({ navigator: { hardwareConcurrency: 2, deviceMemory: 2 } });
@@ -86,24 +71,28 @@ test('FrameBudget starts in the tier the device suggests', () => {
   assert.equal(fb.report().startedAt, 'minimal');
 });
 
-test('adaptToDevice:false restores the old behaviour', () => {
+test('a page that starts lower is told so, once, before its first frame', () => {
+  const changes = [];
+  const fb = new FrameBudget({ navigator: { hardwareConcurrency: 2, deviceMemory: 2 }, onTierChange: (tier) => changes.push(tier) });
+  assert.deepEqual(changes, [], 'not from inside the constructor');
+  fb.frame(0);
+  fb.stop();
+  fb.frame(16);
+  assert.deepEqual(changes, ['minimal']);
+});
+
+test('adaptToDevice: false starts at full, and still says what it would have done', () => {
   const fb = new FrameBudget({
     navigator: { hardwareConcurrency: 2, deviceMemory: 2 },
     adaptToDevice: false,
   });
   assert.equal(fb.tier, 'full');
-  assert.equal(fb.report().startedAt, 'minimal', 'still measured, just not applied');
+  assert.equal(fb.report().startedAt, 'minimal');
 });
 
-test('the guess is a floor to start from, not a ceiling', () => {
-  // The whole design rests on this: a device we guessed wrong about must be
-  // able to climb straight back to full. If this ever fails, the module has
-  // stopped being a hint and become a cap.
+test('a device it guessed wrong about climbs back to full', () => {
   const fb = new FrameBudget({ navigator: { hardwareConcurrency: 2, deviceMemory: 2 } });
   assert.equal(fb.tier, 'minimal');
-
-  // Feed it a perfectly healthy device: no misses, long enough to satisfy the
-  // upward dwell time twice over.
   let t = 0;
   for (let i = 0; i < 1200; i++) {
     t += 16.6;
@@ -113,11 +102,8 @@ test('the guess is a floor to start from, not a ceiling', () => {
 });
 
 test('a runtime with no document gets no guess applied', () => {
-  // Node 22 ships a navigator with a real hardwareConcurrency, and CI runners
-  // are small. Without the document check, importing this library in a test
-  // runner started every instance in `reduced` — wrong, and invisible until an
-  // unrelated test failed on one machine and not another.
-  assert.equal(typeof document, 'undefined', 'this test only means anything in Node');
+  // Node has a navigator with the cores of the machine, and CI machines are small.
+  assert.equal(typeof document, 'undefined');
   const fb = new FrameBudget();
   assert.equal(fb.tier, 'full');
 });

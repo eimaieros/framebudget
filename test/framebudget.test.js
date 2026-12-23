@@ -13,7 +13,7 @@ test('healthy 60 fps is not degraded', () => {
   const fb = new FrameBudget({ target: 60 });
   run(fb, 16.7, 300);
   const r = fb.report();
-  assert.equal(fb.tier, 'full', '16.7 ms at 60 fps is perfect, not a failure');
+  assert.equal(fb.tier, 'full');
   assert.equal(r.missRate, 0);
   assert.ok(r.fps > 59 && r.fps < 61);
 });
@@ -29,17 +29,14 @@ function runLoaded(fb, cost, n, t0 = 0) {
   return t;
 }
 
-test('the threshold tolerates vsync jitter', () => {
-  // This test exists because of a real bug: comparing 16.7 against 16.667
-  // gave a 100% miss rate and degraded a site that was perfect.
+test('a frame has to miss its turn to count as dropped', () => {
   const fb = new FrameBudget({ target: 60 });
   run(fb, 20, 300);
-  assert.equal(fb.report().missRate, 0, '20 ms has not yet missed the next vsync');
-  // Read before the controller has had time to act on it: what happens next
-  // depends on whether turning the tier down moves the frames (see below).
+  assert.equal(fb.report().missRate, 0);
+  // Read before the controller has had time to act on it.
   const fb2 = new FrameBudget({ target: 60 });
   run(fb2, 30, 40);
-  assert.ok(fb2.report().missRate > 0.9, '30 ms has');
+  assert.ok(fb2.report().missRate > 0.9);
 });
 
 test('it degrades under load and recovers slowly', () => {
@@ -58,9 +55,7 @@ test('it degrades under load and recovers slowly', () => {
 });
 
 test('each tier is judged on its own frames', () => {
-  // The window used to keep the frames that caused a drop, so the next tier
-  // was judged on them and fell too: full went straight to minimal on a page
-  // that one step had already fixed.
+  // One step is enough here. Judged on the frames before it, it would take two.
   const changes = [];
   const fb = new FrameBudget({ target: 60, onTierChange: (t) => changes.push(t) });
   runLoaded(fb, { full: 45, reduced: 16.7, minimal: 16.7 }, 400);
@@ -81,9 +76,8 @@ test('a display capped at 30 Hz is recognised, and the tier comes back', () => {
 });
 
 test('a page slow enough to miss every vsync is not mistaken for a capped display', () => {
-  // Same 33 ms frames on a 60 Hz phone, but these come from 20 ms of work per
-  // frame, so the lower tiers draw in time. From timing alone it looks exactly
-  // like the test above; only turning the tier down tells them apart.
+  // The same 33 ms as above, but from 20 ms of work per frame, so the lowest
+  // tier draws in time.
   const fb = new FrameBudget({ target: 60 });
   runLoaded(fb, { full: 1000 / 30, reduced: 1000 / 30, minimal: 16.7 }, 600);
   assert.equal(fb.tier, 'minimal');
@@ -106,7 +100,7 @@ test('already at the bottom, a steady slow interval is taken as the floor', () =
   run(fb, 1000 / 30, 600);
   assert.ok(Math.abs(fb.report().cadenceMs - 1000 / 30) < 1);
   assert.equal(fb.tier, 'full', 'measured against 30 Hz, the tiers above are fine');
-  assert.deepEqual(changes, ['reduced', 'full']);
+  assert.deepEqual(changes, ['minimal', 'reduced', 'full']);
 });
 
 test('followCadence: false measures everything against the target', () => {
@@ -123,6 +117,13 @@ test('a rate far below any display is never taken for a cadence', () => {
   assert.equal(fb.report().cadenceMs, 1000 / 60, '12 fps is a page in trouble');
 });
 
+test('three frames a second are noticed within seconds, not after thirty frames', () => {
+  const changes = [];
+  const fb = new FrameBudget({ target: 60, onTierChange: (tier) => changes.push(tier) });
+  run(fb, 350, 12);
+  assert.deepEqual(changes, ['reduced']);
+});
+
 test('it decides nothing without enough samples', () => {
   const fb = new FrameBudget({ target: 60 });
   run(fb, 100, 5);
@@ -134,6 +135,19 @@ test('the report invents nothing before it starts', () => {
   assert.equal(r.samples, 0);
   assert.equal(r.fps, 0);
   assert.equal(r.tier, 'full');
+  assert.equal(r.cause, null);
+  assert.equal(r.slowestScript, null);
+});
+
+test('onTierChange gets the report on the frames that caused it', () => {
+  const reports = [];
+  const fb = new FrameBudget({ onTierChange: (tier, report) => reports.push(report) });
+  runLoaded(fb, { full: 45, reduced: 16.7, minimal: 16.7 }, 400);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].tier, 'reduced');
+  assert.equal(reports[0].medianMs, 45);
+  assert.equal(reports[0].missRate, 1);
+  assert.ok(fb.report().medianMs < 17, 'and the next tier starts without them');
 });
 
 test('caller-driven frame() starts diagnostic observers exactly once', () => {
@@ -255,7 +269,7 @@ test('reduced motion holds minimal even when every frame is perfect', () => {
     const fb = new FrameBudget({ target: 60 });
     assert.equal(fb.tier, 'minimal');
     run(fb, 16.7, 3000);
-    assert.equal(fb.tier, 'minimal', 'it used to climb back to full within seconds');
+    assert.equal(fb.tier, 'minimal');
     assert.equal(fb.report().missRate, 0, 'frames are still measured');
   } finally {
     setting.restore();
