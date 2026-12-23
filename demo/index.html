@@ -134,7 +134,8 @@ requestAnimationFrame(function draw(now) {
   if (fb.last) frames.push(fb.last);
   if (frames.length > 400) frames.shift();
 
-  const until = performance.now() + block;
+  // Slower particles: fewer of them take less time, as with real ones.
+  const until = performance.now() + block * particles / PARTICLES.full;
   while (performance.now() < until);
 
   if (gl) {
