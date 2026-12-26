@@ -20,8 +20,16 @@ export { Work } from './work.js';
 
 /** No display is slower than 24 Hz on purpose. Below that it is the page. */
 const MAX_CADENCE_MS = 1000 / 24;
+/**
+ * A frame that takes this many times what it has was dropped. Not one and a half,
+ * because that is where real displays are: three frames of a 120 Hz screen for
+ * one of 60, or 60 Hz where the target is 90. On the line itself, chance decides.
+ */
+const LATE = 1.48;
 /** Two intervals this close are the same. */
 const SAME_CADENCE = 0.1;
+/** Some browsers round the time of a frame to a millisecond. Looking for a slow display starts this far under the line. */
+const ROUNDING = 0.9;
 /** After a dropped frame, this many are timed to find out why. */
 const TIMED_FRAMES = 30;
 
@@ -79,8 +87,8 @@ export class FrameBudget {
     }
     this.budgetMs = 1000 / target;
     // Not the budget itself: a perfect 60 Hz screen delivers a frame every
-    // 16.7 ms, and that is over 16.667. Half a frame late has missed its turn.
-    this.dropMs = this.budgetMs * 1.5;
+    // 16.7 ms, and that is over 16.667.
+    this.dropMs = this.budgetMs * LATE;
     this.cadenceMs = this.budgetMs;
 
     this.clock = new Clock();
@@ -236,7 +244,7 @@ export class FrameBudget {
       this._probe = null;
     } else if (this._followCadence && !this._probe) {
       const p10 = this.sampler.percentile(0.1);
-      if (p10 > this.dropMs && p10 <= MAX_CADENCE_MS) this._probe = { from: before, p10, looked: false };
+      if (p10 > this.dropMs * ROUNDING && p10 <= MAX_CADENCE_MS) this._probe = { from: before, p10, looked: false };
     }
     if (this._probe) this._probe.looked = false;
     this._announce(after);
@@ -266,12 +274,13 @@ export class FrameBudget {
    */
   _watchCadence(now) {
     const p10 = this.sampler.percentile(0.1);
+    const slow = p10 > this.dropMs * ROUNDING;
     const atBottom = this.controller.index === TIERS.length - 1;
     const probe = this._probe;
     if (probe) {
       if (probe.looked) return;
       probe.looked = true;
-      const same = p10 > this.dropMs && Math.abs(p10 - probe.p10) <= probe.p10 * SAME_CADENCE;
+      const same = slow && Math.abs(p10 - probe.p10) <= probe.p10 * SAME_CADENCE;
       if (!same) this._probe = null;
       if (!same || !atBottom) return;
       this._probe = null;
@@ -288,7 +297,7 @@ export class FrameBudget {
     if (this.cadenceMs > this.budgetMs && p10 < this.cadenceMs * 0.75) {
       // The display is fast again.
       this._setCadence(this.budgetMs);
-    } else if (atBottom && p10 > this.dropMs && p10 <= MAX_CADENCE_MS) {
+    } else if (atBottom && slow && p10 <= MAX_CADENCE_MS) {
       // Nothing left to turn down, so nothing to try. This is as fast as it gets.
       this._setCadence(p10);
     }
@@ -298,7 +307,7 @@ export class FrameBudget {
   _setCadence(ms) {
     if (Math.abs(ms - this.cadenceMs) < 1) return;
     this.cadenceMs = ms;
-    this.dropMs = ms * 1.5;
+    this.dropMs = ms * LATE;
     this.controller.budgetMs = this.dropMs;
   }
 

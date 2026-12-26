@@ -37,7 +37,7 @@ gsap.ticker.add((time) => fb.frame(time * 1000));
 
 ## How it decides
 
-**A frame is dropped when it misses its turn**, not when it is over budget. A perfect 60 Hz screen delivers a frame every 16.7 ms, and the budget is 16.667. So the line is at one and a half frames, 25 ms at 60 fps.
+**A frame is dropped when it misses its turn**, not when it is over budget. A perfect 60 Hz screen delivers a frame every 16.7 ms, and the budget is 16.667. So the line is just under one and a half frames, 24.7 ms at 60 fps. Just under, because 25 ms is exactly three frames of a 120 Hz screen or one of a Steam Deck at 40, and on the line itself chance would decide.
 
 **Down fast, up slowly.** A tier goes down after 0.6 seconds with more than 20% of the frames dropped. It goes up after 4 seconds with less than 2%, and after 8 if that tier has failed before, or it would swing between the two for ever.
 
