@@ -1,6 +1,6 @@
 {
   "name": "framebudget",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Animation that turns itself down when a device can't keep up, and knows whether the CPU or the GPU is to blame.",
   "type": "module",
   "main": "./src/index.js",

@@ -90,7 +90,29 @@ test('when the display speeds up again, a slow frame counts as a miss again', ()
   assert.ok(fb.report().cadenceMs > 30);
   t = run(fb, 16.7, 200, t);
   assert.equal(fb.report().cadenceMs, 1000 / 60, 'Low Power Mode switched off');
-  assert.equal(fb.dropMs, 25);
+  assert.ok(fb.dropMs < 25);
+});
+
+test('a display that shows two frames where the target wants three is not a slow page', () => {
+  // 25 ms is one and a half times 16.7, and that is where the line used to be.
+  const clocks = { exact: (t) => t, 'to a millisecond': Math.round, uneven: (t, i) => t + (((i * 7) % 11) - 5) / 40 };
+  for (const [target, hz] of [[60, 40], [90, 60], [120, 80]]) {
+    for (const [clock, read] of Object.entries(clocks)) {
+      const fb = new FrameBudget({ target });
+      for (let i = 1; i <= hz * 20; i++) fb.frame(read((i * 1000) / hz, i));
+      assert.equal(fb.tier, 'full', `${hz} Hz for a target of ${target}, clock ${clock}`);
+      assert.ok(Math.abs(fb.report().cadenceMs - 1000 / hz) < 1);
+    }
+  }
+});
+
+test('forty frames a second on a 120 Hz display are too few for a target of 60', () => {
+  for (const read of [(t) => t, Math.round]) {
+    const fb = new FrameBudget({ target: 60 });
+    // Three turns of the display for a frame at full, two when there is less to draw.
+    for (let turn = 3; turn < 2400; turn += fb.tier === 'full' ? 3 : 2) fb.frame(read((turn * 1000) / 120));
+    assert.equal(fb.tier, 'reduced');
+  }
 });
 
 test('already at the bottom, a steady slow interval is taken as the floor', () => {
